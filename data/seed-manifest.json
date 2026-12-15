@@ -1,11 +1,15 @@
 {
-  "description": "A bounded starter collection of real Argo floats spanning the Indian and Southern Oceans, including equatorial profiles, from the Ifremer GDAC. This is not the entire global Argo archive.",
-  "attribution": "These data were collected and made freely available by the International Argo Program and the national programs that contribute to it. https://doi.org/10.17882/42182",
+  "description": "A bounded starter collection of real Argo floats spanning the Indian, Southern, Equatorial, and North Atlantic Oceans, including active 2026 profiles, from the Ifremer GDAC. This is not the entire global Argo archive.",
+  "attribution": "These data were collected and made freely available by the International Argo Program and the national programs that contribute it. https://doi.org/10.17882/42182",
   "files": [
     {"url": "https://data-argo.ifremer.fr/dac/incois/2902299/2902299_prof.nc"},
     {"url": "https://data-argo.ifremer.fr/dac/incois/2902300/2902300_prof.nc"},
     {"url": "https://data-argo.ifremer.fr/dac/incois/2902301/2902301_prof.nc"},
     {"url": "https://data-argo.ifremer.fr/dac/incois/2902302/2902302_prof.nc"},
-    {"url": "https://data-argo.ifremer.fr/dac/aoml/2902395/2902395_prof.nc"}
+    {"url": "https://data-argo.ifremer.fr/dac/aoml/2902395/2902395_prof.nc"},
+    {"url": "https://data-argo.ifremer.fr/dac/aoml/1902289/1902289_prof.nc"},
+    {"url": "https://data-argo.ifremer.fr/dac/aoml/1902839/1902839_prof.nc"},
+    {"url": "https://data-argo.ifremer.fr/dac/aoml/2903470/2903470_prof.nc"},
+    {"url": "https://data-argo.ifremer.fr/dac/bodc/5906985/5906985_prof.nc"}
   ]
 }

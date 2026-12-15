@@ -169,3 +169,43 @@ class ArgoDiscovery:
         path = f'{match[1]}/{match[2]}/{match[2]}_prof.nc' if scope == 'float' else choice['path']
         url = GDAC + path
         return self._read(url, byte_limit), path.rsplit('/', 1)[1], url
+
+
+    def latest_global_candidates(self, days=30, limit=20):
+        """Return newest global core-profile files from the public Argo index."""
+        from datetime import timedelta
+        end = datetime.now(timezone.utc).date()
+        start = end - timedelta(days=days)
+        query = (f'file,date,latitude,longitude&latitude>=-90&latitude<=90'
+                 f'&longitude>=-180&longitude<=360'
+                 f'&date>={start}T00:00:00Z&date<={end}T23:59:59Z')
+        raw = self._read(INDEX + '?' + quote(query, safe=',&='), 25_000_000, index=True)
+        if not raw:
+            raise DiscoveryError('No global Argo profiles were listed in the recent search window. Try again later.')
+        try:
+            reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig')))
+        except UnicodeError as exc:
+            raise DiscoveryError('Argo returned an unreadable global catalogue. Please retry.') from exc
+        if reader.fieldnames != ['file', 'date', 'latitude', 'longitude']:
+            raise DiscoveryError('Argo returned an unexpected global catalogue format.')
+        candidates = {}
+        for row in reader:
+            match = PROFILE_PATH.fullmatch(row.get('file') or '')
+            if not match or match[2] != match[3]:
+                continue
+            try:
+                stamp = datetime.fromisoformat(row['date'].replace('Z', '+00:00'))
+                lat, lon = float(row['latitude']), float(row['longitude'])
+                if not (-90 <= lat <= 90 and -180 <= lon <= 360):
+                    continue
+            except (ValueError, TypeError, KeyError):
+                continue
+            lon = (lon + 180) % 360 - 180
+            candidates[row['file']] = {
+                'path': row['file'], 'float_id': match[2], 'profile_time': row['date'],
+                'latitude': lat, 'longitude': lon
+            }
+        ordered = sorted(candidates.values(), key=lambda p: p['profile_time'], reverse=True)
+        if not ordered:
+            raise DiscoveryError('No recent global core profiles were found in the Argo index.')
+        return ordered[:limit]

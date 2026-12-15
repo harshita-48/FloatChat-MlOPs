@@ -1,0 +1,21 @@
+FLOATCHAT - ENHANCED WEBSITE
+
+1. Extract this ZIP file.
+2. Open the FloatChat_Website folder.
+3. On Windows, double-click "Start FloatChat.cmd".
+4. Wait for the local server to start.
+5. Open http://127.0.0.1:8000 in your browser.
+6. Choose Permanent collection or load an Argo .nc file in Temporary workspace.
+7. Scroll to OCEAN INTELLIGENCE LAB to use the five new features.
+
+OPTIONAL AI CHAT
+Add a Groq API key through Groq settings to enable AI-generated natural-language SQL plans and explanations. The five Ocean Intelligence Lab workflows run deterministic database queries; anomaly screening does not require an AI key.
+
+FEATURE GUIDE
+Read ENHANCED_FEATURES.txt and README.md.
+
+DATA ACCURACY
+The bundled dataset is a historical snapshot ending 2026-12-14. Latest means latest available in the selected dataset, not live or necessarily today's measurement. Pressure is labelled in dbar.
+
+SECURITY
+Do not share your API key. Keep your .env file private. Only .env.example is included in this ZIP.

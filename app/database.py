@@ -1,7 +1,7 @@
 import math
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import sqlglot
@@ -31,20 +31,22 @@ def insert_rows(conn, parsed):
 def initialize_permanent(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as conn:
-        initialize(conn)
-        conn.execute('CREATE TABLE IF NOT EXISTS imports (sha256 TEXT PRIMARY KEY, filename TEXT, rows INTEGER, imported_at TEXT DEFAULT CURRENT_TIMESTAMP, origin TEXT)')
+    with closing(sqlite3.connect(path)) as conn:
+        with conn:
+            initialize(conn)
+            conn.execute('CREATE TABLE IF NOT EXISTS imports (sha256 TEXT PRIMARY KEY, filename TEXT, rows INTEGER, imported_at TEXT DEFAULT CURRENT_TIMESTAMP, origin TEXT)')
 
 
 def ingest(path, parsed, origin='local file'):
     initialize_permanent(path)
-    with sqlite3.connect(path, timeout=30) as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        if conn.execute('SELECT 1 FROM imports WHERE sha256=?', (parsed.sha256,)).fetchone():
-            return False
-        insert_rows(conn, parsed)
-        conn.execute('INSERT INTO imports (sha256,filename,rows,origin) VALUES (?,?,?,?)',
-                     (parsed.sha256, parsed.filename, len(parsed.rows), origin))
+    with closing(sqlite3.connect(path, timeout=30)) as conn:
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if conn.execute('SELECT 1 FROM imports WHERE sha256=?', (parsed.sha256,)).fetchone():
+                return False
+            insert_rows(conn, parsed)
+            conn.execute('INSERT INTO imports (sha256,filename,rows,origin) VALUES (?,?,?,?)',
+                         (parsed.sha256, parsed.filename, len(parsed.rows), origin))
     return True
 
 
