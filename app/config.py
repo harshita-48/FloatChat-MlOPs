@@ -15,6 +15,7 @@ class Settings:
     model: str = field(default_factory=lambda: os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b'))
     max_upload_bytes: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_UPLOAD_MB', '50')) * 1024 * 1024)
     max_rows: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_ROWS', '500000')))
+    max_anomaly_records: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_ANOMALY_ROWS', '1000000')))
     session_seconds: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_SESSION_MINUTES', '30')) * 60)
     max_sessions: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_SESSIONS', '8')))
     query_seconds: float = 5.0

@@ -42,6 +42,23 @@ class AnomalyRequest(BaseModel):
     options: AnomalyOptions = Field(default_factory=AnomalyOptions)
 
 
+class WorkspaceRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    source: Literal['permanent', 'upload'] = 'permanent'
+    upload_id: str | None = None
+
+
+class CompareRequest(WorkspaceRequest):
+    float_ids: list[str] = Field(min_length=2, max_length=8)
+
+
+class DepthRequest(WorkspaceRequest):
+    float_id: str | None = Field(default=None, max_length=32)
+    variable: Literal['temperature_c', 'salinity_psu'] = 'temperature_c'
+    max_pressure: float = Field(default=2000, ge=0, le=12000)
+
+
+
 def create_app(settings=None):
     settings = settings or Settings()
     store = SessionStore(settings)
@@ -205,6 +222,55 @@ def create_app(settings=None):
             result = await run_in_threadpool(store.install_upload, session, parsed)
         return result
 
+    @app.get('/api/global-latest')
+    def global_latest(x_session_id: str = Header()):
+        # This is a live catalogue lookup, separate from the permanent sample database.
+        store.get(x_session_id)
+        candidates = app.state.discovery.latest_global_candidates(days=30, limit=20)
+        failures = 0
+        for candidate in candidates:
+            try:
+                content, filename, origin = app.state.discovery.download(candidate, 'profile',
+                                                                           settings.max_upload_bytes)
+                parsed = parse_netcdf(content, filename, settings.max_rows)
+                del content
+                idx = {name: i for i, name in enumerate(COLUMNS)}
+                paired = []
+                for row in parsed.rows:
+                    temp, pres = row[idx['temperature_c']], row[idx['pressure_dbar']]
+                    if temp is None or pres is None:
+                        continue
+                    paired.append({
+                        'pressure_dbar': pres, 'temperature_c': temp,
+                        'pressure_qc': row[idx['pressure_qc']],
+                        'temperature_qc': row[idx['temperature_qc']],
+                        'level_index': row[idx['level_index']]
+                    })
+                if not paired:
+                    failures += 1
+                    continue
+                # Keep the complete vertical profile; values are paired at the same level.
+                paired.sort(key=lambda x: (x['pressure_dbar'], x['level_index']))
+                return {
+                    'status': 'ok',
+                    'label': 'Latest available global Argo observation',
+                    'float_id': candidate['float_id'],
+                    'profile_time': candidate['profile_time'],
+                    'latitude': candidate['latitude'], 'longitude': candidate['longitude'],
+                    'cycle_number': next((r[idx['cycle_number']] for r in parsed.rows if r[idx['cycle_number']] is not None), None),
+                    'measurements': paired,
+                    'measurement_count': len(paired),
+                    'source': 'Ifremer Argo GDAC profile index and NetCDF profile',
+                    'source_url': origin,
+                    'checked_at': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
+                    'quality_note': 'Only temperature and pressure values with Argo QC flags 1 or 2 are included.',
+                    'skipped_newer_profiles': failures
+                }
+            except (DiscoveryError, DataError):
+                failures += 1
+                continue
+        raise HTTPException(502, 'Could not retrieve a usable recent global profile. Please refresh and try again.')
+
     @app.post('/api/discovery/search')
     def discover(body: RegionSearch, x_session_id: str = Header()):
         session = store.get(x_session_id)
@@ -287,7 +353,7 @@ def create_app(settings=None):
 
     def anomaly_result(conn, options, session, source, upload_id, question):
         label = 'the permanent ARGO collection' if source == 'permanent' else session.upload['filename']
-        result = detect_anomalies(conn, options, label, max_records=settings.max_rows)
+        result = detect_anomalies(conn, options, label, max_records=settings.max_anomaly_records)
         result.update(source=source, upload_id=upload_id if source == 'upload' else None)
         if source == 'upload':
             result['warnings'] = list(session.upload['warnings'])
@@ -306,6 +372,84 @@ def create_app(settings=None):
             with context as conn:
                 return anomaly_result(conn, body.options, session, body.source, body.upload_id,
                                       f'Anomaly scan: {body.options.variable}, {body.options.method}')
+
+    def workspace_connection(body, session):
+        check_upload(session, body.source, body.upload_id)
+        return permanent_connection(settings.database) if body.source == 'permanent' else nullcontext(session.connection)
+
+    @app.post('/api/intelligence/latest')
+    def latest_observation(body: WorkspaceRequest, x_session_id: str = Header()):
+        session = store.get(x_session_id)
+        with session.lock:
+            with workspace_connection(body, session) as conn:
+                conn.row_factory = __import__('sqlite3').Row
+                row = conn.execute('''SELECT float_id, profile_id, cycle_number, profile_time, latitude, longitude,
+                    pressure_dbar, temperature_c, salinity_psu, oxygen_umol_kg, temperature_qc, salinity_qc
+                    FROM observations WHERE profile_time IS NOT NULL AND (temperature_c IS NOT NULL OR salinity_psu IS NOT NULL)
+                    ORDER BY profile_time DESC, profile_id DESC, pressure_dbar ASC LIMIT 1''').fetchone()
+                return {'observation': dict(row) if row else None,
+                        'note': 'Latest available quality-controlled Argo measurement in this selected dataset; not necessarily a real-time or today measurement.',
+                        'source': body.source}
+
+    @app.post('/api/intelligence/compare')
+    def compare_floats(body: CompareRequest, x_session_id: str = Header()):
+        session = store.get(x_session_id)
+        ids = list(dict.fromkeys(v.strip() for v in body.float_ids if v.strip()))
+        if len(ids) < 2:
+            raise HTTPException(422, 'Enter at least two different float IDs.')
+        if len(ids) > 8:
+            raise HTTPException(422, 'Compare up to eight floats at a time.')
+        with session.lock:
+            with workspace_connection(body, session) as conn:
+                conn.row_factory = __import__('sqlite3').Row
+                placeholders = ','.join('?' for _ in ids)
+                rows = conn.execute(f'''SELECT float_id, COUNT(DISTINCT profile_id) AS profiles,
+                    COUNT(temperature_c) AS temperature_readings, ROUND(AVG(temperature_c),3) AS mean_temperature_c,
+                    ROUND(MIN(temperature_c),3) AS min_temperature_c, ROUND(MAX(temperature_c),3) AS max_temperature_c,
+                    COUNT(salinity_psu) AS salinity_readings, ROUND(AVG(salinity_psu),3) AS mean_salinity_psu,
+                    MAX(profile_time) AS latest_observation
+                    FROM observations WHERE float_id IN ({placeholders}) GROUP BY float_id ORDER BY float_id''', ids).fetchall()
+                return {'rows':[dict(r) for r in rows], 'requested':ids, 'source':body.source,
+                        'note':'Means summarize available quality-controlled readings and are not latest individual measurements.'}
+
+    @app.post('/api/intelligence/depth')
+    def depth_explorer(body: DepthRequest, x_session_id: str = Header()):
+        session = store.get(x_session_id)
+        variable = body.variable
+        with session.lock:
+            with workspace_connection(body, session) as conn:
+                conn.row_factory = __import__('sqlite3').Row
+                where = 'pressure_dbar IS NOT NULL AND pressure_dbar BETWEEN 0 AND ? AND '+variable+' IS NOT NULL'
+                params = [body.max_pressure]
+                if body.float_id:
+                    where += ' AND float_id = ?'; params.append(body.float_id.strip())
+                rows = conn.execute(f'''SELECT CAST(ROUND(pressure_dbar/50.0)*50 AS INTEGER) AS pressure_bin_dbar,
+                    ROUND(AVG({variable}),4) AS mean_value, COUNT({variable}) AS sample_count
+                    FROM observations WHERE {where} GROUP BY pressure_bin_dbar ORDER BY pressure_bin_dbar LIMIT 250''', params).fetchall()
+                return {'variable':variable,'float_id':body.float_id,'rows':[dict(r) for r in rows],
+                        'axis_note':'Pressure is reported in dbar, not metres of depth. Values are 50 dbar bins.', 'source':body.source}
+
+    @app.post('/api/intelligence/report')
+    def scientific_report(body: WorkspaceRequest, x_session_id: str = Header()):
+        session = store.get(x_session_id)
+        with session.lock:
+            with workspace_connection(body, session) as conn:
+                stats = dataset_stats(conn)
+                conn.row_factory = __import__('sqlite3').Row
+                latest = conn.execute('''SELECT float_id, profile_time, latitude, longitude, pressure_dbar,
+                    temperature_c, salinity_psu FROM observations WHERE profile_time IS NOT NULL
+                    AND (temperature_c IS NOT NULL OR salinity_psu IS NOT NULL)
+                    ORDER BY profile_time DESC, profile_id DESC LIMIT 1''').fetchone()
+                means = conn.execute('''SELECT COUNT(temperature_c) AS temperature_samples, ROUND(AVG(temperature_c),3) AS mean_temperature_c,
+                    COUNT(salinity_psu) AS salinity_samples, ROUND(AVG(salinity_psu),3) AS mean_salinity_psu,
+                    ROUND(MIN(temperature_c),3) AS min_temperature_c, ROUND(MAX(temperature_c),3) AS max_temperature_c
+                    FROM observations''').fetchone()
+                return {'title':'FloatChat Ocean Observation Report','generated_at':time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime()),
+                    'source':body.source,'coverage':stats,'summary':dict(means),'latest_observation':dict(latest) if latest else None,
+                    'limitations':['Latest observation means latest record available in the selected dataset, not a live sensor reading.',
+                    'Mean values are observation-weighted summaries, not spatially unbiased climatological averages.',
+                    'Argo pressure is reported in dbar; it is not labelled as metres of depth.'],
+                    'interpretation':'This report summarizes quality-controlled observations available in the selected FloatChat workspace. Review sample counts and observation dates before drawing scientific conclusions.'}
 
     @app.post('/api/chat')
     def chat(body: ChatRequest, x_session_id: str = Header()):

@@ -459,7 +459,7 @@ async function activatePrepared(){
   try{
     state.upload=await api('/api/discovery/upload',{method:'POST',body:JSON.stringify({ready_id:state.pending.id})});
     state.pending=null;$('selected-float').hidden=true;
-    state.conversations.upload.forEach(disposeWithin);state.conversations.upload=[];state.source='upload';sourceUI();await loadOverview();
+    state.conversations.upload.forEach(disposeWithin);state.conversations.upload=[];state.source='upload';sourceUI();await loadOverview();runGlobalLatest();
     notice(`Uploaded ${state.upload.filename}. Questions and anomaly checks now use only this temporary file.`);
     $('notice').scrollIntoView({block:'center',behavior:'smooth'});
   }catch(error){showError(error);}
@@ -495,11 +495,31 @@ async function init(){
     if(world&&window.echarts){world.features.forEach((f)=>f.properties.name=f.properties.NAME||f.properties.ADMIN||f.properties.name);echarts.registerMap('world',world);}
     $('collection-count').textContent=`${nf.format(catalog.stats.observations)} observations`;
     initDiscovery();
-    sourceUI();await loadOverview();
+    sourceUI();await loadOverview();runGlobalLatest();
   }catch(error){showError(error);$('engine-status').textContent='Connection issue';}
   finally{setBusy(false);}
 }
 
+async function runGlobalLatest(){
+  const out=$('global-latest-output'), status=$('global-latest-status'), button=$('global-latest-refresh');
+  button.disabled=true;status.textContent='Checking the global Argo catalogue and retrieving the newest usable profile…';
+  out.textContent='Loading actual temperature and pressure measurements…';
+  try{
+    const d=await api('/api/global-latest');
+    const rows=d.measurements||[];
+    const metric=(v,u)=>v==null?'—':`${Number(v).toFixed(3)} ${u}`;
+    const exact=rows.find(r=>r.temperature_c!=null&&r.pressure_dbar!=null);
+    out.innerHTML=`<div class="global-latest-metrics"><div><span>Float ID</span><strong>${escapeHtml(d.float_id)}</strong></div><div><span>Profile observation time (UTC)</span><strong>${escapeHtml(prettyDate(d.profile_time))}</strong></div><div><span>Valid paired readings</span><strong>${nf.format(rows.length)}</strong></div></div>
+      ${exact?`<div class="exact-reading-grid global-exact-grid"><section class="exact-reading-card exact-temperature"><span>EXACT TEMPERATURE</span><strong>${Number(exact.temperature_c).toFixed(3)} °C</strong><small>Argo measured value</small></section><section class="exact-reading-card exact-pressure"><span>EXACT PRESSURE</span><strong>${Number(exact.pressure_dbar).toFixed(2)} dbar</strong><small>Same measurement level as the temperature</small></section></div>`:'<p class="lab-footnote">No valid paired temperature and pressure reading was returned for this profile.</p>'}
+      <div class="global-latest-meta">${renderKV([['Latitude',`${Number(d.latitude).toFixed(3)}°`],['Longitude',`${Number(d.longitude).toFixed(3)}°`],['Cycle number',d.cycle_number??'—'],['Pressure QC',exact?.pressure_qc??'—'],['Temperature QC',exact?.temperature_qc??'—'],['Source','Ifremer Argo GDAC'],['Retrieved at (UTC)',prettyDate(d.checked_at)]])}</div>
+      <p class="lab-footnote">The cards show one actual paired measurement from the newest usable profile (the first available pressure level), not a daily average or a forecast. ${escapeHtml(d.quality_note)} ${d.skipped_newer_profiles?`${d.skipped_newer_profiles} newer catalogue entries were skipped because they did not yield a usable paired profile.`:''}</p>
+      <p><a href="${escapeHtml(d.source_url)}" target="_blank" rel="noopener noreferrer">Open source NetCDF profile ↗</a></p>`;
+    status.textContent='Latest usable global profile retrieved. Values below are actual paired measurements, not averages.';
+  }catch(e){out.innerHTML=`<p class="error-text">${escapeHtml(e.message||'Could not retrieve global observations.')}</p>`;status.textContent='Global refresh was unsuccessful. Please try again.';}
+  finally{button.disabled=false;}
+}
+
+$('global-latest-refresh').addEventListener('click',runGlobalLatest);
 $('chat-form').addEventListener('submit',(e)=>{e.preventDefault();submitQuestion($('question').value);});
 $('question').addEventListener('keydown',(e)=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitQuestion($('question').value);}});
 $('question').addEventListener('input',()=>{$('question').style.height='auto';$('question').style.height=Math.min($('question').scrollHeight,120)+'px';});
@@ -538,3 +558,19 @@ document.addEventListener('keydown',(event)=>{
   }
 });
 init();
+
+function workspacePayload(extra={}) { return {source:state.source, upload_id:state.source==='upload'?state.upload?.id:null, ...extra}; }
+function prettyDate(value){if(!value)return 'Unavailable';const d=new Date(value);return Number.isNaN(d.getTime())?String(value):d.toLocaleString(undefined,{timeZone:'UTC',timeZoneName:'short'});}
+function renderKV(items){return `<dl class="lab-kv">${items.map(([k,v])=>`<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v??'—')}</dd></div>`).join('')}</dl>`;}
+function labError(id,error){$(id).innerHTML=`<span class="error-text">${escapeHtml(error.message||'Request failed')}</span>`;}
+async function runLatest(){const out=$('latest-output');out.textContent='Searching the selected dataset…';try{const data=await api('/api/intelligence/latest',{method:'POST',body:JSON.stringify(workspacePayload())});const o=data.observation;if(!o){out.textContent='No quality-controlled temperature or salinity observation is available in this workspace.';return;}out.innerHTML=`<div class="lab-result-title">Latest available measurement</div><div class="lab-metrics"><div><strong>${o.temperature_c==null?'—':escapeHtml(o.temperature_c+' °C')}</strong><span>Temperature</span></div><div><strong>${o.salinity_psu==null?'—':escapeHtml(o.salinity_psu+' PSU')}</strong><span>Salinity</span></div></div>${renderKV([['Observation time (UTC)',prettyDate(o.profile_time)],['Float ID',o.float_id],['Latitude',o.latitude],['Longitude',o.longitude],['Pressure',o.pressure_dbar==null?'—':o.pressure_dbar+' dbar'],['Profile',o.profile_id]])}<p class="lab-footnote">${escapeHtml(data.note)}</p>`;}catch(e){labError('latest-output',e);}}
+async function runLabAnomaly(){const out=$('lab-anomaly-output');out.textContent='Scanning for potential anomalies…';try{const data=await api('/api/anomalies',{method:'POST',body:JSON.stringify(workspacePayload({options:{variable:$('lab-anomaly-variable').value,method:$('lab-anomaly-method').value,threshold:3.5,min_pressure:0,max_pressure:12000}}))});const a=data.anomaly||{};out.innerHTML=`<strong>${escapeHtml(data.answer)}</strong><div class="lab-metrics"><div><strong>${nf.format(a.assessed||0)}</strong><span>Assessed</span></div><div><strong>${nf.format(a.flagged||0)}</strong><span>Flagged for review</span></div></div><p class="lab-footnote">Flags indicate statistical outliers for review, not confirmed ocean events.</p>`;}catch(e){labError('lab-anomaly-output',e);}}
+async function runCompare(){const out=$('compare-output');const ids=[...new Set($('compare-ids').value.split(',').map(x=>x.trim()).filter(Boolean))];if(ids.length<2){out.textContent='Enter at least two float IDs separated by commas.';return;}out.textContent='Comparing float observations…';try{const data=await api('/api/intelligence/compare',{method:'POST',body:JSON.stringify(workspacePayload({float_ids:ids}))});if(!data.rows.length){out.textContent='No matching float IDs were found in this workspace.';return;}const cols=[['float_id','Float ID'],['profiles','Profiles'],['mean_temperature_c','Mean temp (°C)'],['min_temperature_c','Min temp'],['max_temperature_c','Max temp'],['mean_salinity_psu','Mean salinity'],['latest_observation','Latest record']];out.innerHTML=`<div class="lab-table-wrap"><table class="lab-table"><thead><tr>${cols.map(c=>`<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${data.rows.map(r=>`<tr>${cols.map(([k])=>`<td>${escapeHtml(k==='latest_observation'?prettyDate(r[k]):r[k]??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="lab-footnote">${escapeHtml(data.note)} Floats without matching records are omitted.</p>`;}catch(e){labError('compare-output',e);}}
+async function runDepth(){const note=$('depth-note');const container=$('depth-chart');note.textContent='Loading vertical profile…';try{const data=await api('/api/intelligence/depth',{method:'POST',body:JSON.stringify(workspacePayload({float_id:$('depth-float').value.trim()||null,variable:$('depth-variable').value,max_pressure:3000}))});if(!data.rows.length){note.textContent='No matching pressure-level measurements found.';return;}if(!window.echarts){note.textContent='Chart library unavailable.';return;}const old=echarts.getInstanceByDom(container);if(old)old.dispose();const chart=chartFor(container);const variable=data.variable==='temperature_c'?'Temperature (°C)':'Salinity (PSU)';chart.setOption({tooltip:{trigger:'axis'},grid:{left:60,right:25,top:25,bottom:50},xAxis:{type:'value',name:variable,nameLocation:'middle',nameGap:32},yAxis:{type:'value',inverse:true,name:'Pressure (dbar)',nameLocation:'middle',nameGap:45},series:[{type:'line',smooth:true,symbolSize:6,data:data.rows.map(r=>[r.mean_value,r.pressure_bin_dbar]),lineStyle:{width:3},areaStyle:{opacity:.08}}]});note.textContent=`${data.axis_note} Each point summarizes readings in a 50 dbar pressure bin; ${data.rows.length} bins returned.`;}catch(e){note.textContent=e.message;}}
+let latestReportText='';
+async function runReport(){const out=$('report-output');out.textContent='Generating scientific summary…';try{const r=await api('/api/intelligence/report',{method:'POST',body:JSON.stringify(workspacePayload())});const latest=r.latest_observation||{};const coverage=r.coverage||{},summary=r.summary||{};const lines=[r.title,`Generated: ${r.generated_at}`,`Workspace: ${r.source}`,`Observations: ${coverage.observations??0}`,`Profiles: ${coverage.profiles??0}`,`Floats: ${coverage.floats??0}`,`Coverage: ${coverage.start_date||'—'} to ${coverage.end_date||'—'}`,`Mean temperature: ${summary.mean_temperature_c??'—'} °C (${summary.temperature_samples??0} samples)`,`Mean salinity: ${summary.mean_salinity_psu??'—'} PSU (${summary.salinity_samples??0} samples)`,`Latest observation: ${latest.profile_time||'Unavailable'}`,`Latest float: ${latest.float_id||'Unavailable'}`,`Latest temperature: ${latest.temperature_c??'—'} °C`,`Latest salinity: ${latest.salinity_psu??'—'} PSU`,'Scientific notes:',...r.limitations.map(x=>`- ${x}`),r.interpretation];latestReportText=lines.join('\n');out.innerHTML=`<h4>${escapeHtml(r.title)}</h4>${renderKV([['Generated',r.generated_at],['Observations',nf.format(coverage.observations||0)],['Profiles',nf.format(coverage.profiles||0)],['Floats',nf.format(coverage.floats||0)],['Date coverage',`${coverage.start_date||'—'} → ${coverage.end_date||'—'}`],['Mean temperature',`${summary.mean_temperature_c??'—'} °C`],['Mean salinity',`${summary.mean_salinity_psu??'—'} PSU`],['Latest observation',latest.profile_time||'Unavailable'],['Latest float',latest.float_id||'Unavailable']])}<strong>Scientific limitations</strong><ul>${r.limitations.map(x=>`<li>${escapeHtml(x)}</li>`).join('')}</ul><button class="lab-download" id="download-report">Download report (.txt)</button>`;$('download-report').addEventListener('click',()=>{const blob=new Blob([latestReportText],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='FloatChat_Ocean_Report.txt';a.click();URL.revokeObjectURL(url);});}catch(e){labError('report-output',e);}}
+$('latest-run').addEventListener('click',runLatest);
+$('lab-anomaly-run').addEventListener('click',runLabAnomaly);
+$('compare-run').addEventListener('click',runCompare);
+$('depth-run').addEventListener('click',runDepth);
+$('report-run').addEventListener('click',runReport);

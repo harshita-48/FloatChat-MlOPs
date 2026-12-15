@@ -30,13 +30,13 @@ py -3.11 -m venv .venv
 
 On Linux/macOS, use `python3 -m venv .venv` and `.venv/bin/python` in the corresponding commands. No JavaScript build step is needed. Chart and map assets are bundled locally; they do not require a live CDN. Groq, public float discovery and Argo downloads need internet access. Existing permanent queries in example mode can run offline.
 
-The launcher installs dependencies only if its virtual environment does not exist. If you change dependencies, reinstall them explicitly. `requirements.txt` states compatible version ranges; `requirements-lock.txt` records the versions used for verification.
+The launcher installs dependencies only if its virtual environment does not exist, and automatically runs `seed` if `data\argo.sqlite3` is missing. To re-download the starter manifest files and rebuild the permanent database cleanly, run `.\.venv\Scripts\python.exe -m app.cli seed --refresh`. If you change dependencies, reinstall them explicitly. `requirements.txt` states compatible version ranges; `requirements-lock.txt` records the versions used for verification.
 
 ## Included real data
 
-The initial collection contains **442,938 observation rows, 920 profiles and 5 floats**, spanning **10 December 2015–5 May 2025**. These are real downloaded GDAC observations, including equatorial Indian Ocean and Southern Ocean profiles, not generated demo measurements. This is a bounded historical collection, not the whole global array or a live feed. No oxygen values are present in these five core files.
+The initial collection contains **675,733 observation rows, 1,268 profiles and 9 floats**, spanning **10 December 2015–14 December 2026**. These are real downloaded GDAC observations across the Indian, Southern, Equatorial, and North Atlantic oceans, not generated demo measurements. This is a bounded historical collection, not the whole global array or a live feed. No oxygen values are present in these nine core files.
 
-`data/seed-manifest.json` contains the five public source URLs. `data/downloads/` is the administrator's download cache; `data/argo.sqlite3` is the permanent database. Both are ignored by Git. The seed command reuses cached downloads and skips already imported identical file contents.
+`data/seed-manifest.json` contains the nine public source URLs. `data/downloads/` is the administrator's download cache; `data/argo.sqlite3` is the permanent database. Both are ignored by Git. The seed command reuses cached downloads and skips already imported identical file contents; pass `--refresh` to re-download and cleanly rebuild the permanent database.
 
 To load more data permanently, explicitly run:
 
@@ -110,7 +110,7 @@ The robust scoring idea follows [NIST's outlier-screening guidance](https://www.
 
 Anomaly checks use only the selected source for both observations and baselines, and never modify data or QC flags. Existing QC-rejected values remain excluded. They do not send measurement data to Groq. The direct controls and four exact commands make no AI request; custom wording may be sent to Groq for routing.
 
-Limits: up to 500,000 selected analysis records and a 20-second scan budget. All selected eligible records are assessed before limiting output. A scan that exceeds the input budget fails explicitly rather than fitting a baseline on a silently truncated sample. The table/CSV show the 200 highest-scoring candidates, with the total count displayed separately. The chart adds up to 300 evenly sampled unflagged records for context. A zero-flag result is distinguished from insufficient data. Profile comparison counts refer to **profile-pressure bins**, while spike counts refer to **individual measurements**.
+Limits: up to 1,000,000 selected analysis records and a 20-second scan budget. All selected eligible records are assessed before limiting output. A scan that exceeds the input budget fails explicitly rather than fitting a baseline on a silently truncated sample. The table/CSV show the 200 highest-scoring candidates, with the total count displayed separately. The chart adds up to 300 evenly sampled unflagged records for context. A zero-flag result is distinguished from insufficient data. Profile comparison counts refer to **profile-pressure bins**, while spike counts refer to **individual measurements**.
 
 API: `POST /api/anomalies`, with the same `X-Session-ID` header as chat:
 
@@ -217,3 +217,32 @@ The implementation is original. It uses established patterns from [Vanna's text-
 - [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) — public-domain map geometry; bundled from its [official repository](https://github.com/nvkelso/natural-earth-vector).
 
 These data were collected and made freely available by the International Argo Program and the national programs that contribute to it. Dataset citation: [Argo (2000), Argo float data and metadata from Global Data Assembly Centre (Argo GDAC), SEANOE, DOI 10.17882/42182](https://doi.org/10.17882/42182).
+
+## Ocean Intelligence Lab (enhanced build)
+
+The website now includes an **Ocean Intelligence Lab** with five additional research workflows, all operating on the currently selected workspace (Permanent collection or Temporary upload):
+
+1. **Latest Observation Intelligence** — retrieves the newest available quality-controlled observation with its float ID, profile, UTC timestamp, coordinates, pressure, temperature and salinity. It deliberately labels this as the latest record in the selected dataset, not a live sensor reading.
+2. **Ocean Anomaly Early-Warning Assistant** — runs the existing local anomaly-screening engine for temperature or salinity and displays assessed/flagged counts. Flags are candidates for scientific review, not confirmed events.
+3. **Multi-Float Comparison** — compares 2–8 float IDs using profile counts, mean/min/max temperature, mean salinity and each float's latest record.
+4. **Ocean Depth Explorer** — plots temperature or salinity against pressure in 50 dbar bins, optionally filtered to one float. The vertical axis is explicitly labelled pressure (dbar), not metres.
+5. **AI Scientific Report Generator** — creates a structured report with dataset coverage, sample counts, summary statistics, latest observation and scientific limitations; users can download it as a text file.
+
+### New API routes
+
+- `POST /api/intelligence/latest`
+- `POST /api/intelligence/compare`
+- `POST /api/intelligence/depth`
+- `POST /api/intelligence/report`
+
+These routes use the existing session header and selected workspace isolation. The anomaly feature reuses `POST /api/anomalies`.
+
+### Scientific interpretation
+
+“Latest” means the most recent observation available in the selected local dataset. The bundled database snapshot currently ends on **2026-12-14**; it cannot truthfully report a measurement from after that snapshot unless newer Argo data has been discovered/imported or refreshed. Averages are observation-weighted summaries. Argo pressure is measured in dbar and is not interchangeable with metres of depth.
+
+## Global latest available observations
+
+The home page includes a **Latest available Argo observation** panel. It queries the public Ifremer Argo profile index across the globe, checks recent profiles newest-first, and retrieves an individual NetCDF profile. The table contains paired `PRES` (dbar) and `TEMP` (°C) values at each level, along with their QC flags, float ID, cycle, UTC observation time and position. It does not calculate a mean and does not label an older profile as a live reading.
+
+The public Argo GDAC catalogue is updated as new profiles arrive. Float transmissions are near-real-time rather than continuous; the displayed observation timestamp is the float profile time. If no usable recent profile can be retrieved, the panel reports that refresh failed instead of fabricating values.

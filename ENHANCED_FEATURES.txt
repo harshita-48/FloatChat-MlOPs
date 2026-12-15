@@ -1,0 +1,41 @@
+FLOATCHAT - OCEAN INTELLIGENCE LAB
+
+Newly integrated features:
+1. Latest Observation Intelligence
+   - Retrieves the newest quality-controlled measurement in the selected workspace.
+   - Displays UTC timestamp, float ID, profile, coordinates, pressure, temperature and salinity.
+   - Clearly distinguishes latest available data from real-time measurements.
+
+2. Ocean Anomaly Early-Warning Assistant
+   - Reuses the existing local anomaly screening engine.
+   - Supports temperature/salinity and peer-profile/spike methods.
+   - Reports candidate flags for scientific review, not confirmed events.
+
+3. Multi-Float Comparison
+   - Compare 2 to 8 float IDs.
+   - Shows profile counts, temperature summary, salinity mean and latest observation date.
+
+4. Ocean Depth Explorer
+   - Plots temperature or salinity by 50 dbar pressure bins.
+   - Optional float ID filter.
+   - Labels pressure in dbar; it does not misrepresent pressure as metres.
+
+5. AI Scientific Report Generator
+   - Generates coverage, counts, means, latest available observation and limitations.
+   - Downloads a plain-text scientific report.
+
+All five tools use the currently selected Permanent collection or Temporary workspace.
+
+IMPORTANT DATA LIMITATION
+The bundled permanent database snapshot ends on 2026-12-14. Latest Observation Intelligence reports the newest record in the selected dataset, not necessarily today's live ocean temperature. Use seed --refresh or discover/import newer Argo profile files to extend the data coverage.
+
+RUN
+Use the existing Start FloatChat.cmd launcher on Windows, or follow README.md for manual setup.
+
+GLOBAL LATEST AVAILABLE ARGO OBSERVATIONS
+- New dashboard card: Latest available global Argo observation.
+- On page load and on Refresh, the backend checks the public Ifremer Argo profile index for the newest global core profile in the recent 30-day catalogue window.
+- It downloads candidate individual NetCDF profiles in newest-first order and selects the newest profile with paired, quality-controlled PRES and TEMP values.
+- The table displays actual level-by-level pressure (dbar) and temperature (°C) from the same profile, with the corresponding QC flags.
+- Float ID, cycle, UTC observation timestamp, latitude, longitude, retrieval timestamp and source profile link are displayed.
+- This is explicitly labelled latest available, not a live sensor reading or a global mean. A newer profile without usable paired measurements is skipped.
