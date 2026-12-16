@@ -11,9 +11,13 @@ RUN pip install --no-cache-dir -r requirements-lock.txt
 
 COPY app ./app
 COPY web ./web
+COPY eval ./eval
+COPY scripts ./scripts
 COPY data/seed-manifest.json ./data/seed-manifest.json
 
-RUN mkdir -p /app/data /app/logs
+RUN mkdir -p /app/data /app/logs /app/mlruns
+
+ENV MLFLOW_TRACKING_URI=file:///app/mlruns
 
 EXPOSE 8000
 

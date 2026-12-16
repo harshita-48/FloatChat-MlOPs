@@ -6,3 +6,4 @@ httpx>=0.28,<1
 sqlglot>=26,<30
 python-dotenv>=1.0,<2
 pytest>=8,<10
+mlflow>=2.19,<3

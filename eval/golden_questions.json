@@ -1,0 +1,14 @@
+[
+  {"question": "Summarize this dataset", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Where are the floats?", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Show temperature by pressure", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Show salinity by pressure", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Show monthly average temperature", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "What's the temperature near the equator in March?", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Compare temperature and salinity", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Show the warmest measurements", "expected_kind": "result", "expected_engine": "example", "expect_non_empty": true},
+  {"question": "Find temperature anomalies", "expected_kind": "result", "expected_engine": "anomaly", "expect_non_empty": true},
+  {"question": "Find temperature spikes", "expected_kind": "result", "expected_engine": "anomaly", "expect_non_empty": true},
+  {"question": "Find salinity spikes", "expected_kind": "result", "expected_engine": "anomaly", "expect_non_empty": true},
+  {"question": "What is the temperature at 500 metres depth?", "expected_kind": "clarification", "expect_non_empty": false}
+]
