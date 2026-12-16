@@ -1,4 +1,6 @@
 import json
+import random
+import time
 from typing import Literal
 
 import httpx
@@ -7,6 +9,8 @@ from pydantic import BaseModel, Field, ValidationError
 from .anomalies import AnomalyOptions, exact_anomaly_options
 from .examples import exact_example, retrieve_examples
 from .schema import SCHEMA_CONTEXT
+
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 class ModelError(ValueError):
@@ -24,36 +28,115 @@ class Plan(BaseModel):
 
 
 class GroqClient:
-    def __init__(self, api_key, model, transport=None):
+    def __init__(self, api_key, model, transport=None, max_retries=2, backoff_base=0.5, sleep_fn=time.sleep):
         self.api_key = api_key
         self.model = model
         self.transport = transport
+        self.max_retries = max_retries
+        self.backoff_base = backoff_base
+        self.sleep_fn = sleep_fn
+        self.last_meta: dict = {}
+        self.call_metrics: list[dict] = []
+
+    def reset_metrics(self):
+        self.last_meta = {}
+        self.call_metrics = []
+
+    def aggregated_metrics(self) -> dict:
+        if not self.call_metrics:
+            return {
+                'requested_model': self.model,
+                'response_model': None,
+                'retries': 0,
+                'prompt_tokens': 0,
+                'completion_tokens': 0,
+                'total_tokens': 0,
+                'api_response_id': None,
+            }
+        latest = self.call_metrics[-1]
+        return {
+            'requested_model': self.model,
+            'response_model': latest.get('response_model') or self.model,
+            'retries': sum(m.get('retries', 0) for m in self.call_metrics),
+            'prompt_tokens': sum(m.get('prompt_tokens', 0) for m in self.call_metrics),
+            'completion_tokens': sum(m.get('completion_tokens', 0) for m in self.call_metrics),
+            'total_tokens': sum(m.get('total_tokens', 0) for m in self.call_metrics),
+            'api_response_id': latest.get('api_response_id'),
+        }
+
+    def _record_meta(self, body: dict, retries: int, elapsed_ms: int) -> dict:
+        usage = body.get('usage') or {}
+        meta = {
+            'requested_model': self.model,
+            'response_model': body.get('model') or self.model,
+            'api_response_id': body.get('id'),
+            'system_fingerprint': body.get('system_fingerprint'),
+            'prompt_tokens': int(usage.get('prompt_tokens') or 0),
+            'completion_tokens': int(usage.get('completion_tokens') or 0),
+            'total_tokens': int(usage.get('total_tokens') or 0),
+            'retries': retries,
+            'llm_latency_ms': elapsed_ms,
+        }
+        self.last_meta = meta
+        self.call_metrics.append(meta)
+        return meta
 
     def complete(self, system, payload):
-        try:
-            with httpx.Client(timeout=50, transport=self.transport) as client:
-                response = client.post('https://api.groq.com/openai/v1/chat/completions',
-                    headers={'Authorization': f'Bearer {self.api_key}'},
-                    json={'model': self.model, 'temperature': 0.1, 'max_completion_tokens': 3000,
-                          'response_format': {'type': 'json_object'},
-                          'messages': [{'role': 'system', 'content': system},
-                                       {'role': 'user', 'content': json.dumps(payload)}]})
-            if response.status_code in (401, 403):
-                raise ModelError('Groq rejected the API key or model access. Check your Groq settings.')
-            if response.status_code == 429:
-                raise ModelError('Groq rate limit reached. Please wait a moment and try again.')
-            response.raise_for_status()
-            content = response.json()['choices'][0]['message']['content']
-            decoded = json.loads(content)
-            if not isinstance(decoded, dict):
-                raise ValueError('Expected a JSON object')
-            return decoded
-        except ModelError:
-            raise
-        except httpx.TimeoutException as exc:
-            raise ModelError('Groq took too long to respond. Please try again.') from exc
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ModelError('Could not get a valid response from Groq. Check your connection and selected model.') from exc
+        started = time.perf_counter()
+        last_exc = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with httpx.Client(timeout=50, transport=self.transport) as client:
+                    response = client.post(
+                        'https://api.groq.com/openai/v1/chat/completions',
+                        headers={'Authorization': f'Bearer {self.api_key}'},
+                        json={
+                            'model': self.model,
+                            'temperature': 0.1,
+                            'max_completion_tokens': 3000,
+                            'response_format': {'type': 'json_object'},
+                            'messages': [
+                                {'role': 'system', 'content': system},
+                                {'role': 'user', 'content': json.dumps(payload)},
+                            ],
+                        },
+                    )
+                if response.status_code in (401, 403):
+                    raise ModelError('Groq rejected the API key or model access. Check your Groq settings.')
+                if response.status_code in RETRYABLE_STATUS_CODES:
+                    if attempt < self.max_retries:
+                        delay = self.backoff_base * (2 ** attempt) + random.uniform(0, 0.15 * self.backoff_base)
+                        self.sleep_fn(delay)
+                        continue
+                    if response.status_code == 429:
+                        raise ModelError('Groq rate limit reached. Please wait a moment and try again.')
+                response.raise_for_status()
+                body = response.json()
+                content = body['choices'][0]['message']['content']
+                decoded = json.loads(content)
+                if not isinstance(decoded, dict):
+                    raise ValueError('Expected a JSON object')
+                self._record_meta(body, attempt, round((time.perf_counter() - started) * 1000))
+                return decoded
+            except ModelError:
+                raise
+            except httpx.TimeoutException as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    delay = self.backoff_base * (2 ** attempt) + random.uniform(0, 0.15 * self.backoff_base)
+                    self.sleep_fn(delay)
+                    continue
+                raise ModelError('Groq took too long to respond. Please try again.') from exc
+            except httpx.TransportError as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    delay = self.backoff_base * (2 ** attempt) + random.uniform(0, 0.15 * self.backoff_base)
+                    self.sleep_fn(delay)
+                    continue
+                raise ModelError('Could not get a valid response from Groq. Check your connection and selected model.') from exc
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+                raise ModelError('Could not get a valid response from Groq. Check your connection and selected model.') from exc
+        raise ModelError('Could not get a valid response from Groq. Check your connection and selected model.') from last_exc
 
     def plan(self, question, stats, history, error=None):
         system = '''You are FloatChat, a careful Argo ocean-data analyst. Translate the user's question into SQLite SQL.

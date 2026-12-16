@@ -246,3 +246,26 @@ These routes use the existing session header and selected workspace isolation. T
 The home page includes a **Latest available Argo observation** panel. It queries the public Ifremer Argo profile index across the globe, checks recent profiles newest-first, and retrieves an individual NetCDF profile. The table contains paired `PRES` (dbar) and `TEMP` (°C) values at each level, along with their QC flags, float ID, cycle, UTC observation time and position. It does not calculate a mean and does not label an older profile as a live reading.
 
 The public Argo GDAC catalogue is updated as new profiles arrive. Float transmissions are near-real-time rather than continuous; the displayed observation timestamp is the float profile time. If no usable recent profile can be retrieved, the panel reports that refresh failed instead of fabricating values.
+
+## MLOps Architecture & Local Runbook
+
+FloatChat-MlOPs implements a **local-first MLOps lifecycle** (no cloud deployment) classified as **External API-only / Hybrid MLOps** (Groq API `openai/gpt-oss-120b` for NL2SQL and explanation, paired with a real Argo NetCDF preprocessing pipeline and deterministic MAD anomaly screening):
+
+- **Containerization (`Dockerfile`, `docker-compose.yml`):**
+  Run both the FastAPI app (`http://127.0.0.1:8000`) and the local MLflow UI (`http://127.0.0.1:5001`) cleanly in Docker:
+  ```powershell
+  docker compose up --build
+  ```
+- **API Resilience & Model Versioning (`app/llm.py`):**
+  `GroqClient.complete()` uses exponential backoff with jitter on transient `429` / `5xx` / timeout failures, records the exact returned `model` version and token `usage`, and falls back to `fallback_summary` if summarization fails after a successful SQL query.
+- **Structured Telemetry & Monitoring (`app/telemetry.py`, `GET /api/metrics`):**
+  Every `/api/chat` and `/api/anomalies` execution logs latency, status, SQL repair count, retry count, model version, and token counts to `logs/inference.jsonl` (without logging API keys). `GET /api/metrics` exposes aggregated success rates, p95 latency, retries, fallbacks, and dataset coverage.
+- **Local MLflow Tracking (`app/mlflow_tracking.py`, `scripts/run_mlflow_experiments.py`):**
+  Logs anomaly screening parameter sweeps (`floatchat-anomaly-screening`) and golden NL2SQL evaluations (`floatchat-nl2sql-eval`) to local file storage (`mlruns/`):
+  ```powershell
+  .\.venv\Scripts\python.exe -m scripts.run_mlflow_experiments
+  .\.venv\Scripts\mlflow.exe ui --host 127.0.0.1 --port 5001 --backend-store-uri file:///D:/Documents/FloatChat%20MLOP/mlruns
+  ```
+- **Automated CI Gate (`.github/workflows/ci.yml`):**
+  GitHub Actions runs `pytest -q`, `node --check web/app.js`, a secret-leak scan, and a Docker image build + `/api/health` smoke test on every push and pull request (CI only, no cloud deploy).
+

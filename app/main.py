@@ -22,6 +22,7 @@ from .llm import GroqClient, ModelError, fallback_summary, make_plan
 from .netcdf import DataError, parse_netcdf
 from .schema import COLUMNS
 from .sessions import SessionError, SessionStore, WorkspaceError
+from .telemetry import InferenceLogger, summarize_logs
 
 
 class ChatRequest(BaseModel):
@@ -79,9 +80,11 @@ def create_app(settings=None):
             await task
         store.cleanup(all_sessions=True)
 
-    app = FastAPI(title='FloatChat', version='1.0.0', lifespan=lifespan)
+    app = FastAPI(title='FloatChat', version='2.1.0', lifespan=lifespan)
+    telemetry = InferenceLogger(settings.log_dir / 'inference.jsonl')
     app.state.settings = settings
     app.state.sessions = store
+    app.state.telemetry = telemetry
     app.state.client_factory = GroqClient
     app.state.discovery = ArgoDiscovery()
     app.state.upload_lock = asyncio.Lock()
@@ -147,6 +150,15 @@ def create_app(settings=None):
     @app.get('/api/health')
     def health():
         return {'status': 'ok', 'service': 'FloatChat'}
+
+    @app.get('/api/metrics')
+    def metrics():
+        return {
+            'service': 'FloatChat',
+            'model': settings.model,
+            'telemetry': summarize_logs(telemetry.path),
+            'dataset': permanent_stats(),
+        }
 
     @app.post('/api/session')
     def create_session():
@@ -361,6 +373,26 @@ def create_app(settings=None):
         history.append({'question': question, 'analysis_options': options.model_dump(),
                         'analysis_summary': result['answer']})
         del history[:-6]
+        anomaly_meta = result.get('anomaly') or {}
+        telemetry.log(
+            'anomaly',
+            source=source,
+            engine='anomaly',
+            status='ok',
+            variable=options.variable,
+            method=options.method,
+            threshold=options.threshold,
+            assessed=anomaly_meta.get('assessed', 0),
+            flagged=anomaly_meta.get('flagged', 0),
+            unassessed=anomaly_meta.get('unassessed', 0),
+            elapsed_ms=result.get('elapsed_ms', 0),
+        )
+        if settings.mlflow_live:
+            try:
+                from .mlflow_tracking import log_anomaly_run
+                log_anomaly_run(result, tracking_uri=settings.mlflow_tracking_uri)
+            except Exception:
+                pass
         return result
 
     @app.post('/api/anomalies')
@@ -458,48 +490,106 @@ def create_app(settings=None):
         if not question:
             raise HTTPException(422, 'Enter a question first.')
         started = time.perf_counter()
-        with session.lock:
-            check_upload(session, body.source, body.upload_id)
-            source_label = 'the permanent ARGO collection' if body.source == 'permanent' else session.upload['filename']
-            context = permanent_connection(settings.database) if body.source == 'permanent' else nullcontext(session.connection)
-            client = app.state.client_factory(session.api_key or settings.api_key, session.model or settings.model)
-            history = session.history[body.source]
-            with context as conn:
-                stats = dataset_stats(conn)
-                if not stats['observations']:
-                    return {'kind': 'clarification', 'answer': 'The permanent collection is empty. Run the seed or ingest command, or upload your own Argo file.', 'source': body.source}
-                plan = make_plan(client, question, stats, history)
-                if plan.anomaly:
-                    return anomaly_result(conn, plan.anomaly, session, body.source, body.upload_id, question)
-                if not plan.sql:
-                    return {'kind': 'clarification', 'answer': plan.clarification or 'Please specify a variable, region or time range.', 'source': body.source}
-                for attempt in range(2):
+        sql_repairs = 0
+        fallback_used = False
+        client = app.state.client_factory(session.api_key or settings.api_key, session.model or settings.model)
+        if hasattr(client, 'reset_metrics'):
+            client.reset_metrics()
+        try:
+            with session.lock:
+                check_upload(session, body.source, body.upload_id)
+                source_label = 'the permanent ARGO collection' if body.source == 'permanent' else session.upload['filename']
+                context = permanent_connection(settings.database) if body.source == 'permanent' else nullcontext(session.connection)
+                history = session.history[body.source]
+                with context as conn:
+                    stats = dataset_stats(conn)
+                    if not stats['observations']:
+                        return {'kind': 'clarification', 'answer': 'The permanent collection is empty. Run the seed or ingest command, or upload your own Argo file.', 'source': body.source}
+                    plan = make_plan(client, question, stats, history)
+                    if plan.anomaly:
+                        return anomaly_result(conn, plan.anomaly, session, body.source, body.upload_id, question)
+                    if not plan.sql:
+                        elapsed_ms = round((time.perf_counter() - started) * 1000)
+                        llm_meta = client.aggregated_metrics() if client.api_key and hasattr(client, 'aggregated_metrics') else {}
+                        telemetry.log(
+                            'chat',
+                            source=body.source,
+                            engine='groq' if client.api_key else 'example',
+                            status='clarification',
+                            elapsed_ms=elapsed_ms,
+                            **llm_meta,
+                        )
+                        return {'kind': 'clarification', 'answer': plan.clarification or 'Please specify a variable, region or time range.', 'source': body.source}
+                    for attempt in range(2):
+                        try:
+                            result = execute_query(conn, plan.sql, settings.result_limit, settings.query_seconds)
+                            break
+                        except QueryError as exc:
+                            if not client.api_key or attempt == 1:
+                                raise
+                            sql_repairs += 1
+                            plan = make_plan(client, question, stats, history, {'sql': plan.sql, 'error': str(exc)})
+                            if plan.anomaly:
+                                return anomaly_result(conn, plan.anomaly, session, body.source, body.upload_id, question)
+                            if not plan.sql:
+                                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                                llm_meta = client.aggregated_metrics() if hasattr(client, 'aggregated_metrics') else {}
+                                telemetry.log(
+                                    'chat',
+                                    source=body.source,
+                                    engine='groq',
+                                    status='clarification',
+                                    sql_repairs=sql_repairs,
+                                    elapsed_ms=elapsed_ms,
+                                    **llm_meta,
+                                )
+                                return {'kind': 'clarification', 'answer': plan.clarification or 'Please rephrase the question.', 'source': body.source}
+                answer = fallback_summary(result, source_label)
+                warnings = list(session.upload['warnings']) if body.source == 'upload' else []
+                if client.api_key and result['rows']:
                     try:
-                        result = execute_query(conn, plan.sql, settings.result_limit, settings.query_seconds)
-                        break
-                    except QueryError as exc:
-                        if not client.api_key or attempt == 1:
-                            raise
-                        plan = make_plan(client, question, stats, history, {'sql': plan.sql, 'error': str(exc)})
-                        if plan.anomaly:
-                            return anomaly_result(conn, plan.anomaly, session, body.source, body.upload_id, question)
-                        if not plan.sql:
-                            return {'kind': 'clarification', 'answer': plan.clarification or 'Please rephrase the question.', 'source': body.source}
-            answer = fallback_summary(result, source_label)
-            warnings = list(session.upload['warnings']) if body.source == 'upload' else []
-            if client.api_key and result['rows']:
-                try:
-                    answer = client.summarize(question, plan, result, source_label)
-                except ModelError:
-                    warnings.append('The query succeeded, but the AI explanation was unavailable. Showing a factual result summary.')
-            history.append({'question': question, 'sql': plan.sql, 'assumptions': plan.assumptions})
-            del history[:-6]
-            return {'kind': 'result', 'answer': answer, 'source': body.source, 'source_label': source_label,
-                    'upload_id': body.upload_id if body.source == 'upload' else None,
-                    'sql': plan.sql, **result, 'assumptions': plan.assumptions, 'warnings': warnings,
-                    'chart': {'type': plan.chart, 'x': plan.x, 'y': plan.y},
-                    'engine': 'groq' if client.api_key else 'example',
-                    'elapsed_ms': round((time.perf_counter() - started) * 1000)}
+                        answer = client.summarize(question, plan, result, source_label)
+                    except ModelError:
+                        fallback_used = True
+                        warnings.append('The query succeeded, but the AI explanation was unavailable. Showing a factual result summary.')
+                history.append({'question': question, 'sql': plan.sql, 'assumptions': plan.assumptions})
+                del history[:-6]
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                engine = 'groq' if client.api_key else 'example'
+                llm_meta = client.aggregated_metrics() if client.api_key and hasattr(client, 'aggregated_metrics') else {}
+                telemetry.log(
+                    'chat',
+                    source=body.source,
+                    engine=engine,
+                    status='fallback' if fallback_used else 'ok',
+                    fallback_used=fallback_used,
+                    sql_repairs=sql_repairs,
+                    row_count=len(result['rows']),
+                    truncated=result['truncated'],
+                    elapsed_ms=elapsed_ms,
+                    **llm_meta,
+                )
+                return {'kind': 'result', 'answer': answer, 'source': body.source, 'source_label': source_label,
+                        'upload_id': body.upload_id if body.source == 'upload' else None,
+                        'sql': plan.sql, **result, 'assumptions': plan.assumptions, 'warnings': warnings,
+                        'chart': {'type': plan.chart, 'x': plan.x, 'y': plan.y},
+                        'engine': engine,
+                        'elapsed_ms': elapsed_ms}
+        except (ModelError, QueryError) as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            llm_meta = client.aggregated_metrics() if client.api_key and hasattr(client, 'aggregated_metrics') else {}
+            telemetry.log(
+                'chat',
+                source=body.source,
+                engine='groq' if client.api_key else 'example',
+                status='error',
+                sql_repairs=sql_repairs,
+                elapsed_ms=elapsed_ms,
+                error_type=type(exc).__name__,
+                error_detail=str(exc)[:300],
+                **llm_meta,
+            )
+            raise
 
     app.mount('/', StaticFiles(directory=ROOT / 'web', html=True), name='web')
     return app

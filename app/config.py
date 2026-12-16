@@ -18,5 +18,8 @@ class Settings:
     max_anomaly_records: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_ANOMALY_ROWS', '1000000')))
     session_seconds: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_SESSION_MINUTES', '30')) * 60)
     max_sessions: int = field(default_factory=lambda: int(os.getenv('FLOATCHAT_MAX_SESSIONS', '8')))
+    log_dir: Path = field(default_factory=lambda: ROOT / os.getenv('FLOATCHAT_LOG_DIR', 'logs'))
+    mlflow_tracking_uri: str = field(default_factory=lambda: os.getenv('MLFLOW_TRACKING_URI', (ROOT / 'mlruns').resolve().as_uri()))
+    mlflow_live: bool = field(default_factory=lambda: os.getenv('FLOATCHAT_MLFLOW_LIVE', '0') == '1')
     query_seconds: float = 5.0
     result_limit: int = 500

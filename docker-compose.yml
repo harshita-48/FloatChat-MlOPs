@@ -10,7 +10,22 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
       FLOATCHAT_AUTO_SEED: ${FLOATCHAT_AUTO_SEED:-1}
+      FLOATCHAT_MLFLOW_LIVE: ${FLOATCHAT_MLFLOW_LIVE:-1}
+      MLFLOW_TRACKING_URI: file:///app/mlruns
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
+      - ./mlruns:/app/mlruns
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: floatchat-mlflow
+    ports:
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - ./mlruns:/app/mlruns
+    command: ["mlflow", "ui", "--host", "0.0.0.0", "--port", "5001", "--backend-store-uri", "file:///app/mlruns"]
     restart: unless-stopped

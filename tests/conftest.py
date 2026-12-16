@@ -61,7 +61,7 @@ def make_nc():
 
 @pytest.fixture
 def app_client(tmp_path):
-    settings = Settings(database=tmp_path / 'permanent.sqlite3', api_key='', max_sessions=8)
+    settings = Settings(database=tmp_path / 'db' / 'permanent.sqlite3', api_key='', max_sessions=8, log_dir=tmp_path / 'logs')
     app = create_app(settings)
     with TestClient(app) as client:
         ingest(settings.database, parse_netcdf(argo_bytes(temperatures=(1, 2, 3)), 'permanent.nc'))
