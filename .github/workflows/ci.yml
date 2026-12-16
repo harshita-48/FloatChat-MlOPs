@@ -37,7 +37,7 @@ jobs:
 
       - name: Verify no hardcoded API keys in tracked files
         run: |
-          if git grep -n -E "(gsk_[A-Za-z0-9]{10,}|-----BEGIN .*PRIVATE KEY-----)"; then
+          if git grep -n -E "(gsk_[A-Za-z0-9]{10,}|-----BEGIN .*PRIVATE KEY-----)" -- ':!.github/workflows/ci.yml'; then
             echo "Secret detected in tracked files!"
             exit 1
           fi
